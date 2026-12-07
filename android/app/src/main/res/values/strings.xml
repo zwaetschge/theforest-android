@@ -63,4 +63,8 @@
     <string name="drv_err_read">Could not import driver: %1$s</string>
     <string name="btn_copy_log">Copy Log (100 Lines)</string>
     <string name="status_log_copied">Diagnostic header and last 100 log lines copied to clipboard.</string>
+    <string name="btn_export_log">Export Log (GitHub)</string>
+    <string name="status_log_exporting">Exporting log …</string>
+    <string name="status_log_exported">Log exported for GitHub (%1$d KB).</string>
+    <string name="status_log_export_failed">Could not export log: %1$s</string>
 </resources>

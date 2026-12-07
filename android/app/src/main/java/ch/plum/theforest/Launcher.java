@@ -29,12 +29,12 @@ import java.util.Locale;
 
 /** Start screen: where the game data is, importing it, graphics preset / JIT cache, and starting the game. */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, PICK_EXPORT_LOG = 4;
     static final String PREFS = "theforest";
     static final String PREF_FULL_RES = "full_res";
     private TextView status;
     private ProgressBar bar;
-    private Button play, importBtn, packBtn, clearJitBtn, driverBtn, importDrvBtn, removeDrvBtn, copyLogBtn;
+    private Button play, importBtn, packBtn, clearJitBtn, driverBtn, importDrvBtn, removeDrvBtn, copyLogBtn, exportLogBtn;
     private CustomDriverManager customDrivers;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
@@ -153,25 +153,41 @@ public class Launcher extends Activity {
         }
     }
 
-    private void copyDiagnosticLog() {
+    private String buildDiagnosticHeader() {
         String abi = android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?";
         String customInfo = customDrivers.hasInstalled()
                 ? (customDrivers.getName() + " (" + customDrivers.getPath() + ")")
                 : "none";
         String lastNative = readSmallFile(new File(userDir(this), "vk_driver_last.txt"), "(not started yet)").trim();
-        String header = "=== TheForest Diagnostics ===\n"
-                + "App: " + BuildConfig.VERSION_NAME + " (versionCode=" + BuildConfig.VERSION_CODE + ")\n"
+        boolean fullRes = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_FULL_RES, false);
+        return "=== TheForest Diagnostics ===\n"
+                + "App: " + BuildConfig.VERSION_NAME + " (versionCode=" + BuildConfig.VERSION_CODE
+                + ", mode=" + (BuildConfig.LAZY_JIT ? "Lazy JIT" : "AOT") + ")\n"
                 + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                 + " (Android " + android.os.Build.VERSION.RELEASE + ", SDK " + android.os.Build.VERSION.SDK_INT + ", ABI " + abi + ")\n"
+                + "Resolution: " + (fullRes ? "Full native" : ("max " + ForestActivity.RENDER_MAX + "px")) + "\n"
                 + "Vulkan Driver Config: " + customDrivers.getMode() + " | Custom: " + customInfo + "\n"
                 + "Vulkan Driver Last Active: " + lastNative + "\n"
                 + "=============================\n";
-        String body = readLogTail100(new File(userDir(this), "runtime.log"));
+    }
+
+    private void copyDiagnosticLog() {
+        String header = buildDiagnosticHeader();
+        String body = LogExporter.readFilteredTail(new File(userDir(this), "runtime.log"), 100);
         android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("TheForest log", header + body));
         }
         status.setText(R.string.status_log_copied);
+    }
+
+    private void exportDiagnosticLog() {
+        Intent i = LogExporter.createExportIntent("theforest");
+        try {
+            startActivityForResult(i, PICK_EXPORT_LOG);
+        } catch (Exception e) {
+            status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage())));
+        }
     }
 
     private static String readSmallFile(File f, String fallback) {
@@ -315,13 +331,23 @@ public class Launcher extends Activity {
             jlp.leftMargin = dp(8);
             utilRow.addView(clearJitBtn, jlp);
         }
+        col.addView(utilRow, ulp);
+
+        LinearLayout logRow = new LinearLayout(this);
+        logRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = dp(8);
         copyLogBtn = new Button(this);
         copyLogBtn.setText(R.string.btn_copy_log);
         copyLogBtn.setOnClickListener(v -> copyDiagnosticLog());
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.leftMargin = dp(8);
-        utilRow.addView(copyLogBtn, clp);
-        col.addView(utilRow, ulp);
+        logRow.addView(copyLogBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        exportLogBtn = new Button(this);
+        exportLogBtn.setText(R.string.btn_export_log);
+        exportLogBtn.setOnClickListener(v -> exportDiagnosticLog());
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.leftMargin = dp(8);
+        logRow.addView(exportLogBtn, elp);
+        col.addView(logRow, llp);
 
         TextView help = new TextView(this);
         help.setTextColor(Color.rgb(145, 165, 150));
@@ -418,6 +444,23 @@ public class Launcher extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == PICK_EXPORT_LOG) {
+            if (res != RESULT_OK || data == null || data.getData() == null) return;
+            final Uri dst = data.getData();
+            final String hdr = buildDiagnosticHeader();
+            final File udir = userDir(this);
+            status.setText(R.string.status_log_exporting);
+            new Thread(() -> {
+                try {
+                    String content = LogExporter.buildFullExport(hdr, udir, "runtime.log");
+                    long n = LogExporter.writeToUri(getContentResolver(), dst, content);
+                    ui.post(() -> status.setText(getString(R.string.status_log_exported, Math.max(1L, (n + 1023L) / 1024L))));
+                } catch (Exception e) {
+                    ui.post(() -> status.setText(getString(R.string.status_log_export_failed, String.valueOf(e.getMessage()))));
+                }
+            }, "log-export").start();
+            return;
+        }
         if (req == PICK_DRIVER) {
             if (res != RESULT_OK || data == null || data.getData() == null) return;
             final Uri drvUri = data.getData();
