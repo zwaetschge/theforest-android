@@ -32,4 +32,11 @@ else
   $S --strip-debug -o $J/libmain.so $BD/libmain.so
 fi
 $S --strip-unneeded -o $J/libSDL3.so $(find $BD -name libSDL3.so | head -1)
+if [ -d "$BD/adrenotools" ]; then
+  $SDK/cmake/3.31.6/bin/ninja -C $BD -j${JOBS:-14} main_hook file_redirect_hook gsl_alloc_hook hook_impl
+  for h in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+    SRC=$(find "$BD/adrenotools" -name "$h" | head -n1)
+    [ -n "$SRC" ] && $S --strip-unneeded -o "$J/$h" "$SRC"
+  done
+fi
 ls -lh $J

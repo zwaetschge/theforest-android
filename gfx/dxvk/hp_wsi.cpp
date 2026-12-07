@@ -176,6 +176,8 @@ void DxvkPlatformExts::initInstanceExtensions() {}
 void DxvkPlatformExts::initDeviceExtensions(const DxvkInstance*) {}
 }
 
+extern "C" __attribute__((weak)) PFN_vkGetInstanceProcAddr hp_vk_get_instance_proc_addr(void);
+
 namespace dxvk::wsi {
 
 VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR* surface) {
@@ -183,7 +185,9 @@ VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR*
     if (!have_target()) return VK_ERROR_SURFACE_LOST_KHR;
 #ifdef __ANDROID__
     (void)window;
-    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(vkGetInstanceProcAddr(vki->instance(), "vkCreateAndroidSurfaceKHR"));
+    PFN_vkGetInstanceProcAddr gipa = hp_vk_get_instance_proc_addr ? hp_vk_get_instance_proc_addr() : nullptr;
+    if (!gipa) gipa = vkGetInstanceProcAddr;
+    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(gipa(vki->instance(), "vkCreateAndroidSurfaceKHR"));
     if (!create) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     info.window = g_window;

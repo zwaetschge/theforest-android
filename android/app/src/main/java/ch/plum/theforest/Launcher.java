@@ -29,12 +29,13 @@ import java.util.Locale;
 
 /** Start screen: where the game data is, importing it, graphics preset / JIT cache, and starting the game. */
 public class Launcher extends Activity {
-    private static final int PICK_FOLDER = 1, PICK_PACK = 2;
+    private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3;
     static final String PREFS = "theforest";
     static final String PREF_FULL_RES = "full_res";
     private TextView status;
     private ProgressBar bar;
-    private Button play, importBtn, packBtn, clearJitBtn;
+    private Button play, importBtn, packBtn, clearJitBtn, driverBtn, importDrvBtn, removeDrvBtn, copyLogBtn;
+    private CustomDriverManager customDrivers;
     private android.os.ParcelFileDescriptor packFd;
     private GameImporter importer;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -107,6 +108,101 @@ public class Launcher extends Activity {
         }
     }
 
+    private void updateDriverControls() {
+        if (driverBtn == null || customDrivers == null) return;
+        String mode = customDrivers.getMode();
+        String modeLabel;
+        if ("system".equals(mode)) {
+            modeLabel = getString(R.string.drv_mode_system);
+        } else if ("turnip".equals(mode) && customDrivers.hasBundledTurnip()) {
+            modeLabel = getString(R.string.drv_mode_turnip);
+        } else if ("custom".equals(mode)) {
+            modeLabel = customDrivers.hasInstalled()
+                    ? getString(R.string.drv_mode_custom, customDrivers.getName())
+                    : getString(R.string.drv_mode_custom_none);
+        } else {
+            modeLabel = getString(R.string.drv_mode_auto);
+        }
+        driverBtn.setText(getString(R.string.btn_vulkan_driver, modeLabel));
+        if (removeDrvBtn != null) {
+            boolean has = customDrivers.hasInstalled();
+            removeDrvBtn.setVisibility(has ? View.VISIBLE : View.GONE);
+            if (has) removeDrvBtn.setText(getString(R.string.btn_remove_driver, customDrivers.getName()));
+        }
+    }
+
+    private void cycleDriverMode() {
+        String[] modes = customDrivers.hasBundledTurnip()
+                ? new String[] { "auto", "turnip", "system", "custom" }
+                : new String[] { "auto", "system", "custom" };
+        String cur = customDrivers.getMode();
+        int idx = 0;
+        for (int i = 0; i < modes.length; i++) if (modes[i].equals(cur)) idx = i;
+        customDrivers.setMode(modes[(idx + 1) % modes.length]);
+        updateDriverControls();
+    }
+
+    private void pickCustomDriver() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, PICK_DRIVER);
+        } catch (Exception e) {
+            status.setText(getString(R.string.drv_err_read, String.valueOf(e.getMessage())));
+        }
+    }
+
+    private void copyDiagnosticLog() {
+        String abi = android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?";
+        String customInfo = customDrivers.hasInstalled()
+                ? (customDrivers.getName() + " (" + customDrivers.getPath() + ")")
+                : "none";
+        String lastNative = readSmallFile(new File(userDir(this), "vk_driver_last.txt"), "(not started yet)").trim();
+        String header = "=== TheForest Diagnostics ===\n"
+                + "App: " + BuildConfig.VERSION_NAME + " (versionCode=" + BuildConfig.VERSION_CODE + ")\n"
+                + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                + " (Android " + android.os.Build.VERSION.RELEASE + ", SDK " + android.os.Build.VERSION.SDK_INT + ", ABI " + abi + ")\n"
+                + "Vulkan Driver Config: " + customDrivers.getMode() + " | Custom: " + customInfo + "\n"
+                + "Vulkan Driver Last Active: " + lastNative + "\n"
+                + "=============================\n";
+        String body = readLogTail100(new File(userDir(this), "runtime.log"));
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("TheForest log", header + body));
+        }
+        status.setText(R.string.status_log_copied);
+    }
+
+    private static String readSmallFile(File f, String fallback) {
+        if (!f.isFile()) return fallback;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(f.length(), 2048L)];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, java.nio.charset.StandardCharsets.UTF_8) : fallback;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static String readLogTail100(File f) {
+        if (!f.isFile()) return "(no log yet)\n";
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            int cap = (int) Math.min(len, 32768L);
+            raf.seek(len - cap);
+            byte[] buf = new byte[cap];
+            raf.readFully(buf);
+            String[] lines = new String(buf, java.nio.charset.StandardCharsets.UTF_8).split("\n");
+            int start = Math.max(0, lines.length - 100);
+            StringBuilder sb = new StringBuilder();
+            for (int i = start; i < lines.length; i++) sb.append(lines[i]).append('\n');
+            return sb.toString();
+        } catch (Exception e) {
+            return "Log read error: " + e.getMessage() + "\n";
+        }
+    }
+
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
     @Override protected void onCreate(Bundle b) {
@@ -118,6 +214,7 @@ public class Launcher extends Activity {
         }
         importDir(this).mkdirs();
         userDir(this).mkdirs();
+        customDrivers = new CustomDriverManager(this, getSharedPreferences(PREFS, MODE_PRIVATE));
         ensureMonoBcl(this, userDir(this));
         QualityPreset.ensureDefault(this, userDir(this));
 
@@ -175,6 +272,27 @@ public class Launcher extends Activity {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_FULL_RES, on).apply());
         col.addView(fullRes);
 
+        LinearLayout drvRow = new LinearLayout(this);
+        drvRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(8);
+        driverBtn = new Button(this);
+        driverBtn.setOnClickListener(v -> cycleDriverMode());
+        importDrvBtn = new Button(this);
+        importDrvBtn.setText(R.string.btn_import_driver);
+        importDrvBtn.setOnClickListener(v -> pickCustomDriver());
+        removeDrvBtn = new Button(this);
+        removeDrvBtn.setOnClickListener(v -> {
+            customDrivers.remove();
+            updateDriverControls();
+            status.setText(R.string.drv_removed);
+        });
+        drvRow.addView(driverBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        drvRow.addView(importDrvBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        drvRow.addView(removeDrvBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
+        col.addView(drvRow, dlp);
+        updateDriverControls();
+
         LinearLayout utilRow = new LinearLayout(this);
         utilRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -197,6 +315,12 @@ public class Launcher extends Activity {
             jlp.leftMargin = dp(8);
             utilRow.addView(clearJitBtn, jlp);
         }
+        copyLogBtn = new Button(this);
+        copyLogBtn.setText(R.string.btn_copy_log);
+        copyLogBtn.setOnClickListener(v -> copyDiagnosticLog());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = dp(8);
+        utilRow.addView(copyLogBtn, clp);
         col.addView(utilRow, ulp);
 
         TextView help = new TextView(this);
@@ -224,6 +348,7 @@ public class Launcher extends Activity {
 
     private void refresh() {
         updateJitCacheButton();
+        updateDriverControls();
         boolean ok = GameImporter.installed(gameDir(this));
         File pack = ok ? null : GameImporter.findPack(obbDir(this), GameImporter.HUB_FALLBACK);
         if (pack != null && importer == null) { unpack(pack, pack::delete); return; }
@@ -293,6 +418,19 @@ public class Launcher extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == PICK_DRIVER) {
+            if (res != RESULT_OK || data == null || data.getData() == null) return;
+            final Uri drvUri = data.getData();
+            status.setText(R.string.drv_importing);
+            new Thread(() -> {
+                CustomDriverManager.Result r = customDrivers.importUri(drvUri);
+                ui.post(() -> {
+                    updateDriverControls();
+                    status.setText(r.message);
+                });
+            }, "drv-import").start();
+            return;
+        }
         if (req == PICK_PACK && res == RESULT_OK && data != null && data.getData() != null) {
             Uri doc = data.getData();
             try {

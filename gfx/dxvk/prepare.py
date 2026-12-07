@@ -860,6 +860,21 @@ replace("src/util/thread.h", "  using thread             = std::thread;\n",
         "  using thread             = std::thread;\n"
         "#endif\n")
 
+# ---- Custom Vulkan driver hook (libadrenotools / dlopen override) ------------------------------
+# Allows android/native/vk_driver.cpp to override vkGetInstanceProcAddr before DXVK creates its
+# VkInstance. Weak symbol keeps host builds working without vk_driver.cpp.
+replace("src/vulkan/vulkan_loader.cpp",
+        "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n",
+        '  extern "C" __attribute__((weak)) PFN_vkGetInstanceProcAddr hp_vk_get_instance_proc_addr(void);\n'
+        "  static inline PFN_vkGetInstanceProcAddr GetInstanceProcAddrFn() {\n"
+        "    if (hp_vk_get_instance_proc_addr) {\n"
+        "      PFN_vkGetInstanceProcAddr fn = hp_vk_get_instance_proc_addr();\n"
+        "      if (fn) return fn;\n"
+        "    }\n"
+        "    return vkGetInstanceProcAddr;\n"
+        "  }\n")
+replace("src/vulkan/vulkan_loader.cpp", "dxvk::vk::GetInstanceProcAddr(", "dxvk::vk::GetInstanceProcAddrFn()(", count=0)
+
 (args.output / "version.h").write_text('#define DXVK_VERSION "native-1.9.2b-hp-android"\n')
 (args.output / "PINNED_REVISION").write_text(PIN + "\n")
 (args.output / "PREPARE_SHA256").write_text(hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest() + "\n")

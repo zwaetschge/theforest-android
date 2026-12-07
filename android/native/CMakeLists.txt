@@ -11,6 +11,8 @@ set(DXVK_SOURCE "${ROOT}/build/dxvk-src" CACHE PATH "DXVK prepared by gfx/dxvk/p
 set(MONO_BUILD "${ROOT}/build/mono-android" CACHE PATH "Cross-compiled ARM64 Mono build dir")
 set(TF_JIT_LIB "${ROOT}/jit/target/aarch64-linux-android/release/libtfjit.a" CACHE FILEPATH "Clean-room Cranelift ARM64 JIT staticlib")
 
+add_link_options("-Wl,-z,max-page-size=16384")
+
 # SDL3 (shared: SDLActivity loads libSDL3.so itself)
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
@@ -21,6 +23,12 @@ add_subdirectory(${ROOT}/third_party/SDL3-3.2.12 sdl3)
 
 # DXVK native 1.9.2b (d3d11 + dxgi), Android WSI
 add_subdirectory(${ROOT}/gfx/dxvk dxvk)
+
+set(ADRENO_DIR "")
+if(EXISTS ${ROOT}/third_party/libadrenotools/CMakeLists.txt)
+  set(ADRENO_DIR ${ROOT}/third_party/libadrenotools)
+  add_subdirectory(${ADRENO_DIR} adrenotools)
+endif()
 
 set(GUEST_OBJS)
 set(EXTRA_MAIN_SRCS)
@@ -53,7 +61,7 @@ else()
 endif()
 
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${ROOT}/runtime/src/*.c)
-add_library(main SHARED ${CMAKE_CURRENT_SOURCE_DIR}/android_main.c ${RT_SOURCES} ${ROOT}/runtime/src/mono_tramp.S
+add_library(main SHARED ${CMAKE_CURRENT_SOURCE_DIR}/android_main.c ${CMAKE_CURRENT_SOURCE_DIR}/vk_driver.cpp ${RT_SOURCES} ${ROOT}/runtime/src/mono_tramp.S
     ${ROOT}/runtime/include/eh64.c ${EXTRA_MAIN_SRCS} ${ROOT}/gfx/hp_d3d11.cpp ${GUEST_OBJS})
 target_include_directories(main PRIVATE
     ${ROOT}/runtime/include ${ROOT}/runtime/src
@@ -61,6 +69,11 @@ target_include_directories(main PRIVATE
     ${ROOT}/third_party/mono/eglib/src ${MONO_BUILD}/eglib/src)
 if(W64_LAZY_JIT)
   target_compile_definitions(main PRIVATE W64_LAZY_JIT=1)
+endif()
+if(ADRENO_DIR)
+  target_compile_definitions(main PRIVATE HP_ADRENOTOOLS=1)
+  target_link_libraries(main PRIVATE adrenotools)
+  target_link_options(main PRIVATE "-Wl,--exclude-libs,libadrenotools.a:liblinkernsbypass.a")
 endif()
 # -fsigned-char: plain char is unsigned on arm64 but signed on the x86 host the runtime is developed on.
 target_compile_options(main PRIVATE $<$<COMPILE_LANGUAGE:C>:-O3 -march=armv8.2-a -g -fwrapv -fno-strict-aliasing -ffp-contract=off -fsigned-char -Wno-unused-function>

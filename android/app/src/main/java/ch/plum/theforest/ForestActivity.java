@@ -191,6 +191,19 @@ public class ForestActivity extends SDLActivity {
         if (mLayout != null)
             mLayout.addView(new PadView(this), new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
+        CustomDriverManager drvMgr = new CustomDriverManager(this, prefs);
+        String drvMode = drvMgr.getMode();
+        nativeSetenv("HP_VK_DRIVER", drvMode);
+        nativeSetenv("HP_CACHE_DIR", getCacheDir().getAbsolutePath());
+        if ("custom".equals(drvMode) && drvMgr.hasInstalled()) {
+            nativeSetenv("HP_VK_DRIVER_DIR", drvMgr.getDir());
+            nativeSetenv("HP_VK_DRIVER_LIB", drvMgr.getLib());
+            nativeSetenv("HP_VK_DRIVER_NAME", drvMgr.getName());
+        } else {
+            nativeSetenv("HP_VK_DRIVER_DIR", "");
+            nativeSetenv("HP_VK_DRIVER_LIB", "");
+            nativeSetenv("HP_VK_DRIVER_NAME", "");
+        }
         if (prefs.getBoolean(Launcher.PREF_FULL_RES, false)) return;
         DisplayMetrics dm = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);

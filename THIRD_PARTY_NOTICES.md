@@ -14,3 +14,8 @@ The build fetches and links the following open-source third-party projects (see 
 - **SDL 3.2.12** — zlib License — <https://github.com/libsdl-org/SDL>
 
 *The Forest* is © Endnight Games Ltd. You must provide your own legally purchased PC copy to build and run this port.
+
+## libadrenotools
+- Repository: https://github.com/bylaws/libadrenotools
+- License: BSD-2-Clause
+- Usage: Optional custom Vulkan driver loader for Android (user-imported Adrenotools `.zip` / `.so` drivers, with automatic fallback to System Vulkan).

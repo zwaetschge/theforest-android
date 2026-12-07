@@ -486,6 +486,8 @@ static void key(const SDL_KeyboardEvent *k)
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
+    extern void hp_load_custom_vulkan_driver(const char *tempDir);
+    extern const char *hp_vk_driver_summary(void);
     {
         stack_t ss;
         ss.ss_sp = malloc(65536);
@@ -508,6 +510,19 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
     unlink(logp);
     setenv("W64_LOGFILE", logp, 0);
+    {
+        const char *cache_dir = getenv("HP_CACHE_DIR");
+        char vk_tmp[1200];
+        snprintf(vk_tmp, sizeof vk_tmp, "%s/vk_tmp", (cache_dir && *cache_dir) ? cache_dir : w64_userdir);
+        mkdir(vk_tmp, 0777);
+        hp_load_custom_vulkan_driver(vk_tmp);
+        const char *vks = hp_vk_driver_summary();
+        w64_log("[vulkan] %s", vks ? vks : "unknown");
+        char vkp[1200];
+        snprintf(vkp, sizeof vkp, "%s/vk_driver_last.txt", w64_userdir);
+        FILE *vf = fopen(vkp, "w");
+        if (vf) { fprintf(vf, "%s\n", vks ? vks : "unknown"); fclose(vf); }
+    }
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}

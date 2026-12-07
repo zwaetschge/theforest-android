@@ -43,3 +43,4 @@ tools/local.env
 *_d3d11.log
 *_dxgi.log
 *.dxvk-cache
+third_party/libadrenotools/
