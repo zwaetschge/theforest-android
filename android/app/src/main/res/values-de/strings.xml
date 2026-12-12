@@ -67,4 +67,5 @@
     <string name="status_log_exporting">Log wird exportiert …</string>
     <string name="status_log_exported">Log für GitHub exportiert (%1$d KB).</string>
     <string name="status_log_export_failed">Log konnte nicht exportiert werden: %1$s</string>
+    <string name="compare_label">The Forest · Audiotest 4096</string>
 </resources>
