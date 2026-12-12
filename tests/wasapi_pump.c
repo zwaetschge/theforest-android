@@ -33,6 +33,72 @@ static void tick(int first, int second, int q, int expect)
     assert(clients[1].fill == second - (second < expect ? second : expect));
 }
 
+/* Exercise the actual WASAPI write path and pump in 240-frame ticks,
+ * starting near the ring end so writes also cross the staging buffer. */
+static float noise(uint32_t index)
+{
+    uint32_t x = (index + 1) * 2654435761u;
+    x ^= x >> 16;
+    x *= 2246822519u;
+    return ((int)(x >> 16) - 32768) / 262144.0f;
+}
+
+enum source { SINGLE, DOUBLE, SILENT, REPEATED, EARLY, LATE, MIX_ONLY };
+static void check_repeat(enum source mode)
+{
+    const int count = mode == DOUBLE || mode == MIX_ONLY ? 2 : 1;
+    g_num_clients = count;
+    memset(&sink_probe, 0, sizeof sink_probe);
+    for (int k = 0; k < count; ++k) {
+        client_t *cl = &clients[k];
+        CPU cpu = {.rcx = (uintptr_t)cl};
+        Reset_(&cpu);
+        cl->wr = cl->rd = 1880;
+        cl->fmt_float = k == 0;
+        cl->frame_bytes = CH * (k ? sizeof(int16_t) : sizeof(float));
+    }
+    for (unsigned base = 0; base < 12288; base += 240) {
+        for (int k = 0; k < count; ++k) {
+            client_t *cl = &clients[k];
+            sub_t render = {.cl = cl};
+            uint64_t address = 0;
+            CPU cpu = {.rcx = (uintptr_t)&render, .rdx = 240, .r8 = (uintptr_t)&address};
+            GetBuffer_(&cpu);
+            assert(cpu.rax == 0 && address);
+            for (unsigned j = 0; j < 240; ++j) {
+                unsigned t = base + j;
+                float x = noise(t + 17000*k);
+                if (mode == REPEATED || mode == EARLY || mode == LATE)
+                    x = noise(t % (mode == REPEATED ? 4096 : mode == EARLY ? 4095 : 4097));
+                if (mode == MIX_ONLY)
+                    x = k ? -noise(t + 30000) : noise(t + 30000) + noise(t % 4096);
+                if (k) {
+                    int16_t v[2] = {(int16_t)(x * 32768), (int16_t)(-x * 32768)};
+                    memcpy((void *)(uintptr_t)(address + j*4), v, sizeof v);
+                } else {
+                    float v[2] = {x, -x};
+                    memcpy((void *)(uintptr_t)(address + j*8), v, sizeof v);
+                }
+            }
+            cpu.r8 = mode == SILENT ? 2 : 0;
+            ReleaseBuffer_(&cpu);
+            assert(cpu.rax == 0);
+        }
+        queued = 2100;
+        if (!setjmp(done)) master_pump_thread(NULL);
+        assert(queued == 2340);
+    }
+    for (int k = 0; k <= count; ++k) {
+        repeat_probe_t *p = k == count ? &sink_probe : &clients[k].input_probe;
+        unsigned hits, active, quiet;
+        repeat_counts(p, &hits, &active, &quiet);
+        assert(active == (mode == SILENT ? 0 : 8));
+        assert(quiet == (mode == SILENT ? 8 : 0));
+        assert(hits == ((mode == REPEATED || (mode == MIX_ONLY && k == count)) ? 8 : 0));
+        assert(!p->hits && !p->active && !p->quiet && p->frames == 12480);
+    }
+}
+
 int main(void)
 {
     g_num_clients = 2;
@@ -63,6 +129,8 @@ int main(void)
     test_period = 0;
     tick(960, 960, 2100, 480);
     puts("WASAPI pump PASS");
+    for (int mode = SINGLE; mode <= MIX_ONLY; ++mode) check_repeat(mode);
+    puts("lag4096 PASS: single, dual, silent, repeated, lag4095, lag4097, mix-only");
 }
 
 int *test_queue(void) { return &queued; }

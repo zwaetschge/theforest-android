@@ -65,6 +65,53 @@ static char *gstr(uint64_t p)
     return b;
 }
 
+/* #2: compare first differences 4096 frames (85.33 ms) apart. The lag is
+ * from the recording, independent of the sink queue. Only counts leave RAM.
+ * Pool both channels to avoid cancellation of opposite-polarity stereo. */
+enum { REPEAT_LAG = 4096, REPEAT_WINDOW = 1024 };
+typedef struct {
+    float previous[CH], history[REPEAT_LAG][CH];
+    uint64_t frames;
+    double x, y, xx, yy, xy;
+    unsigned hits, active, quiet;
+} repeat_probe_t;
+
+static void repeat_frame(repeat_probe_t *p, float left, float right)
+{
+    float sample[CH] = {left, right};
+    uint64_t frame = p->frames++;
+    for (int ch = 0; ch < CH; ++ch) {
+        float d = sample[ch] - p->previous[ch];
+        p->previous[ch] = sample[ch];
+        float *slot = &p->history[frame % REPEAT_LAG][ch];
+        double x = d, y = *slot;
+        *slot = d;
+        if (frame <= REPEAT_LAG) continue;  /* need a predecessor for both */
+        p->x += x; p->y += y;
+        p->xx += x*x; p->yy += y*y; p->xy += x*y;
+    }
+    if (frame <= REPEAT_LAG || (frame - REPEAT_LAG) % REPEAT_WINDOW) return;
+    const double n = CH * REPEAT_WINDOW;
+    double vx = p->xx - p->x*p->x/n, vy = p->yy - p->y*p->y/n;
+    double cov = p->xy - p->x*p->y/n;
+    if (vx > n * 1e-10 && vy > n * 1e-10) {
+        p->active++;
+        if (cov > 0 && cov*cov > 0.64*vx*vy) p->hits++;  /* Pearson r > 0.8 */
+    } else {
+        p->quiet++;
+    }
+    p->x = p->y = p->xx = p->yy = p->xy = 0;
+}
+
+/* Preserve the lag history and partial window across telemetry intervals. */
+static void repeat_counts(repeat_probe_t *p, unsigned *hits, unsigned *active, unsigned *quiet)
+{
+    *hits = p->hits; *active = p->active; *quiet = p->quiet;
+    p->hits = p->active = p->quiet = 0;
+}
+
+static repeat_probe_t sink_probe;  /* owned by the single master pump */
+
 /* ---- objects: { vtbl, refs, kind, ... } in host memory the guest reads directly ---- */
 typedef struct obj { uint64_t vtbl; int32_t refs; int kind; } obj_t;
 enum { K_ENUM, K_DEVICE, K_COLL, K_PROPS, K_CLIENT, K_RENDER, K_CLOCK, K_VOLUME, K_ENDPOINT };
@@ -80,6 +127,7 @@ typedef struct {
     uint8_t *stage; size_t stage_n; int staged;     /* GetBuffer across the ring's end */
     pthread_mutex_t mu;
     float volume, peak;
+    repeat_probe_t input_probe;  /* protected by mu */
 } client_t;
 #define MAX_WASAPI_CLIENTS 16
 static client_t *g_clients[MAX_WASAPI_CLIENTS];
@@ -291,7 +339,9 @@ static void Stop_(CPU *c) { client_t *cl = AP(0); cl->started = 0; RET(S_OK_); }
 static void Reset_(CPU *c)
 {
     client_t *cl = AP(0);
-    pthread_mutex_lock(&cl->mu); cl->rd = cl->wr = cl->fill = 0; cl->played = cl->last_write_ns = 0; pthread_mutex_unlock(&cl->mu);
+    pthread_mutex_lock(&cl->mu); cl->rd = cl->wr = cl->fill = 0; cl->played = cl->last_write_ns = 0;
+    memset(&cl->input_probe, 0, sizeof cl->input_probe);
+    pthread_mutex_unlock(&cl->mu);
     RET(S_OK_);
 }
 static void SetEventHandle_(CPU *c) { client_t *cl = AP(0); cl->event = A(1); RET(S_OK_); }
@@ -338,6 +388,19 @@ static void GetBuffer_(CPU *c)                /* (this, frames, BYTE**) */
     wr64(A(2), p);
     RET(S_OK_);
 }
+static inline void decode_frame(const client_t *cl, const uint8_t *f, float *l, float *r)
+{
+    if (cl->fmt_float) {
+        memcpy(l, f, 4);
+        if (cl->fmt_ch > 1) memcpy(r, f + 4, 4); else *r = *l;
+    } else {
+        int16_t a, b;
+        memcpy(&a, f, 2);
+        if (cl->fmt_ch > 1) memcpy(&b, f + 2, 2); else b = a;
+        *l = a / 32768.0f; *r = b / 32768.0f;
+    }
+}
+
 static void ReleaseBuffer_(CPU *c)            /* (this, frames, flags) */
 {
     client_t *cl = ((sub_t *)AP(0))->cl;
@@ -348,6 +411,9 @@ static void ReleaseBuffer_(CPU *c)            /* (this, frames, flags) */
         uint8_t *dst = cl->ring + (size_t)((cl->wr + i) % cl->buf_frames) * cl->frame_bytes;
         if (fl & 2 /* AUDCLNT_BUFFERFLAGS_SILENT */) memset(dst, 0, cl->frame_bytes);
         else if (cl->staged) memcpy(dst, cl->stage + (size_t)i * cl->frame_bytes, cl->frame_bytes);
+        float l, r;
+        decode_frame(cl, dst, &l, &r);
+        repeat_frame(&cl->input_probe, l, r);
     }
     cl->staged = 0;
     cl->wr = (cl->wr + n) % cl->buf_frames;
@@ -463,15 +529,7 @@ static void *master_pump_thread(void *arg)
                         for (uint32_t i = 0; i < take; i++) {
                             float l = 0, r = 0;
                             const uint8_t *f = cl->ring + (size_t)((cl->rd + i) % cl->buf_frames) * cl->frame_bytes;
-                            if (cl->fmt_float) {
-                                memcpy(&l, f, 4);
-                                if (cl->fmt_ch > 1) memcpy(&r, f + 4, 4); else r = l;
-                            } else {
-                                int16_t a, b;
-                                memcpy(&a, f, 2);
-                                if (cl->fmt_ch > 1) memcpy(&b, f + 2, 2); else b = a;
-                                l = a / 32768.0f; r = b / 32768.0f;
-                            }
+                            decode_frame(cl, f, &l, &r);
                             l *= vol; r *= vol;
                             float al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
                             if (al > cpeak) cpeak = al;
@@ -497,7 +555,11 @@ static void *master_pump_thread(void *arg)
                             float a = v < 0 ? -v : v;
                             if (a > mix_peak) mix_peak = a;
                         }
-                        if (have_sink) w64_audio_sink_write(mix, (int)max_take);
+                        if (have_sink) {
+                            for (uint32_t i = 0; i < max_take; ++i)
+                                repeat_frame(&sink_probe, mix[2*i], mix[2*i+1]);
+                            w64_audio_sink_write(mix, (int)max_take);
+                        }
                     } else if (!have_sink || q == 0) {
                         starved++;
                     }
@@ -507,17 +569,23 @@ static void *master_pump_thread(void *arg)
 
         if (++ticks >= 2000) { /* 10 s at 5 ms tick */
             char detail[256];
+            unsigned hits, active, quiet;
             int pos = 0;
             detail[0] = 0;
-            for (int k = 0; k < ncls && pos < (int)sizeof(detail) - 48; k++) {
+            for (int k = 0; k < ncls; k++) {
                 client_t *cl = cls[k];
                 pthread_mutex_lock(&cl->mu);
                 float cp = cl->peak; cl->peak = 0;
                 uint32_t cf = cl->fill;
+                repeat_counts(&cl->input_probe, &hits, &active, &quiet);
                 pthread_mutex_unlock(&cl->mu);
+                w64_log("[wasapi] lag4096 input%d hits=%u active=%u quiet=%u", k, hits, active, quiet);
+                if (pos >= (int)sizeof(detail) - 48) continue;
                 pos += snprintf(detail + pos, sizeof(detail) - (size_t)pos, "%sc%d:%u%c(s=%d pk=%.3f f=%u)",
                                 k ? "," : "", k, cl->fmt_bits, cl->fmt_float ? 'f' : 'p', cl->started, cp, cf);
             }
+            repeat_counts(&sink_probe, &hits, &active, &quiet);
+            w64_log("[wasapi] lag4096 preSDL hits=%u active=%u quiet=%u", hits, active, quiet);
             w64_log("[wasapi] last 10 s: n=%d [%s] mix=%.3f empty=%u low=%u wait=%u q=%d..%d ms",
                     ncls, detail, mix_peak, starved, sink_low, waits,
                     min_q == 1000000 ? 0 : min_q * 1000 / RATE, max_q * 1000 / RATE);
