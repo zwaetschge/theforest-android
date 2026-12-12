@@ -9,8 +9,8 @@ android {
         applicationId = "ch.plum.theforest"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = 9
+        versionName = "0.2.6"
         ndk { abiFilters += "arm64-v8a" }
         val libMain = file("src/main/jniLibs/arm64-v8a/libmain.so")
         val isLazy = System.getenv("TF_LAZY_JIT") == "1" ||
@@ -30,6 +30,8 @@ android {
             storePassword = System.getenv("TF_KEYSTORE_PASSWORD") ?: System.getenv("HP_KEYSTORE_PASSWORD")
             keyAlias = System.getenv("TF_KEY_ALIAS") ?: System.getenv("HP_KEY_ALIAS")
             keyPassword = System.getenv("TF_KEY_PASSWORD") ?: System.getenv("HP_KEY_PASSWORD")
+            enableV2Signing = true
+            enableV3Signing = true
             enableV4Signing = false
         }
     }
