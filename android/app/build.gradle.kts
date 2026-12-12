@@ -9,8 +9,8 @@ android {
         applicationId = "ch.plum.theforest"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.2.6"
+        versionCode = 10
+        versionName = "0.2.6-compare4096"
         ndk { abiFilters += "arm64-v8a" }
         val libMain = file("src/main/jniLibs/arm64-v8a/libmain.so")
         val isLazy = System.getenv("TF_LAZY_JIT") == "1" ||
