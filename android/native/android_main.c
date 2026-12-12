@@ -120,12 +120,32 @@ int w64_audio_sink_open(int rate, int channels)
         pthread_mutex_unlock(&g_audio_mu);
         return 0;
     }
-    /* Disable AAudio ultra-low-latency (2-4 ms callbacks) so 3D rendering / GC / worker bursts
-     * never cause AAudio hardware underruns, and align device period with FMOD's 1024-frame mix. */
-    SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
     SDL_AudioSpec spec = { SDL_AUDIO_F32, channels, rate };
-    g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
+    /* Some Android 15 drivers open a low-latency stream but never pull.
+     * Probe with silence before publishing the stream to lifecycle callbacks. */
+    SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "1");
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (stream) {
+        static const float silence[2048 * 2] = {0};
+        bool draining = false;
+        if (SDL_PutAudioStreamData(stream, silence, sizeof silence) && SDL_ResumeAudioStreamDevice(stream)) {
+            for (int i = 0; i < 30; ++i) {
+                SDL_Delay(10);
+                if (SDL_GetAudioStreamQueued(stream) == 0) { draining = true; break; }
+            }
+        }
+        if (!draining) {
+            SDL_DestroyAudioStream(stream);
+            stream = NULL;
+        }
+    }
+    if (!stream) {
+        w64_log("[android] low-latency audio unavailable, retrying default mode");
+        SDL_SetHint(SDL_HINT_ANDROID_LOW_LATENCY_AUDIO, "0");
+        stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    }
+    g_astream = stream;
     if (!g_astream) {
         w64_log("[android] audio: %s", SDL_GetError());
         pthread_mutex_unlock(&g_audio_mu);
