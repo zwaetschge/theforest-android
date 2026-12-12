@@ -87,6 +87,7 @@ static void attach_surface(void)
 
 static SDL_AudioStream *g_astream;
 static int g_ach = 2;
+static int g_audio_period;
 static pthread_mutex_t g_audio_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
@@ -135,6 +136,8 @@ int w64_audio_sink_open(int rate, int channels)
     int dev_frames = 0;
     SDL_AudioDeviceID dev_id = SDL_GetAudioStreamDevice(g_astream);
     if (dev_id) SDL_GetAudioDeviceFormat(dev_id, &dev_spec, &dev_frames);
+    if (dev_spec.freq > 0 && dev_frames > 0 && dev_frames <= dev_spec.freq)
+        g_audio_period = (int)(((int64_t)dev_frames * rate + dev_spec.freq - 1) / dev_spec.freq);
     w64_log("[android] audio opened: driver=%s dev=%dHz %dch frames=%d (req=%dHz %dch)",
             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
             dev_spec.freq, dev_spec.channels, dev_frames, rate, channels);
@@ -143,6 +146,7 @@ int w64_audio_sink_open(int rate, int channels)
     return 0;
 }
 void w64_audio_sink_write(const float *frames, int n) { if (g_astream) SDL_PutAudioStreamData(g_astream, frames, n * g_ach * (int)sizeof(float)); }
+int w64_audio_sink_period(void) { return g_audio_period; }
 int w64_audio_sink_queued(void) { return g_astream ? SDL_GetAudioStreamQueued(g_astream) / (g_ach * (int)sizeof(float)) : 0; }
 
 /* ---- gamepads -> XInput pad 0 (+ virtual menu cursor on Title Screen & Menus) ---- */
