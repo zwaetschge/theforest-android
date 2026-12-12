@@ -23,6 +23,7 @@ void w64_sem_release(uint64_t h);
 /* platform sink (weak: the host build has none) */
 __attribute__((weak)) int w64_audio_sink_open(int rate, int channels) { (void)rate; (void)channels; return -1; }
 __attribute__((weak)) void w64_audio_sink_write(const float *frames, int n) { (void)frames; (void)n; }
+__attribute__((weak)) int w64_audio_sink_period(void) { return 0; }
 __attribute__((weak)) int w64_audio_sink_queued(void) { return 0; }
 
 #define S_OK_ 0u
@@ -290,7 +291,7 @@ static void Stop_(CPU *c) { client_t *cl = AP(0); cl->started = 0; RET(S_OK_); }
 static void Reset_(CPU *c)
 {
     client_t *cl = AP(0);
-    pthread_mutex_lock(&cl->mu); cl->rd = cl->wr = cl->fill = 0; cl->played = 0; pthread_mutex_unlock(&cl->mu);
+    pthread_mutex_lock(&cl->mu); cl->rd = cl->wr = cl->fill = 0; cl->played = cl->last_write_ns = 0; pthread_mutex_unlock(&cl->mu);
     RET(S_OK_);
 }
 static void SetEventHandle_(CPU *c) { client_t *cl = AP(0); cl->event = A(1); RET(S_OK_); }
@@ -382,9 +383,14 @@ static void *master_pump_thread(void *arg)
     const uint32_t tick_frames = RATE / 200;                       /* 5 ms = 240 frames */
     const uint32_t max_step = RATE / 100;                          /* 10 ms = 480 frames gentle fill */
     const uint32_t tick_ns = 5000000u;                             /* 5 ms cadence */
-    const int ceil_queued = RATE / 10;                             /* 100 ms = 4800 frames DAC lock */
-    const int target_queued = (RATE * 7) / 100;                    /* 70 ms = 3360 frames smooth cushion */
-    const int wait_floor = (RATE * 4) / 100;                       /* 40 ms = 1920 frames safe to wait for refill */
+    /* SDL reports the device pull in sink input frames. Reserve three pulls,
+     * but aim for just one pull plus 20 ms of scheduling headroom (min 32 ms).
+     * Keep the previous pacing if the backend cannot report a period. */
+    const int pull = have_sink ? w64_audio_sink_period() : 0;
+    const int ceil_queued = !pull ? 4800 : (3 * pull > 4096 ? 3 * pull : 4096);
+    const int target_queued = !pull ? 3360 : (pull > 576 ? pull + 960 : 1536);
+    const int wait_floor = !pull ? 1920 : pull + (int)tick_frames;
+    w64_log("[wasapi] device pull=%d target=%d ceiling=%d frames", pull, target_queued, ceil_queued);
     const int low_queued = RATE / 50;                              /* 20 ms = 960 frames telemetry */
     float mix[CH * 480];
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
@@ -419,23 +425,27 @@ static void *master_pump_thread(void *arg)
             }
             if (!have_sink || q < ceil_queued) {
                 /* Steady 1:1 real-time pace (240 frames / 5 ms); gentle 2x catch-up (480 frames)
-                 * only while filling the 70 ms SDL3 cushion — never burst-draining FMOD's ring. */
+                 * only while filling the SDL3 cushion — never burst-draining FMOD's ring. */
                 uint32_t n = (have_sink && q < target_queued) ? max_step : tick_frames;
 
-                /* If SDL3 still has >= 40 ms buffered, wait 5 ms when any actively-writing client
-                 * temporarily has < n frames, avoiding even a single 5 ms partial-read dip. */
+                /* An idle client must never block another stream that has a
+                 * full tick ready. Prefer a normal tick over waiting to catch up. */
                 int should_wait = 0;
                 if (have_sink && q >= wait_floor) {
-                    uint64_t now_u = w64_now_ns();
+                    uint32_t ready = 0;
+                    int recent = 0;
                     for (int k = 0; k < ncls; k++) {
                         client_t *cl = cls[k];
                         if (!cl->started) continue;
                         pthread_mutex_lock(&cl->mu);
-                        int active = cl->last_write_ns && (now_u - cl->last_write_ns < 200000000ull);
-                        uint32_t f = cl->fill;
+                        if (cl->fill > ready) ready = cl->fill;
+                        uint64_t last = cl->last_write_ns;
                         pthread_mutex_unlock(&cl->mu);
-                        if (active && f < n) { should_wait = 1; break; }
+                        if (ready >= n) break;
+                        if (last && w64_now_ns() - last < 200000000ull) recent = 1;
                     }
+                    if (ready < n && ready >= tick_frames) n = tick_frames;
+                    should_wait = recent && ready < tick_frames;
                 }
 
                 if (should_wait) {
